@@ -245,23 +245,26 @@ export class QuotaProvider {
       if (!filePath) return null;
       try {
         const [text, info] = await Promise.all([readFile(filePath, "utf8"), stat(filePath)]);
-        return keepFutureWindows(parser(JSON.parse(text), info.mtime));
+        return parser(JSON.parse(text), info.mtime);
       } catch {
         return null;
       }
     };
-    const [usage, relay] = await Promise.all([
+    const candidates = (await Promise.all([
       readProvider(this.claudeUsagePath, parseClaudeUsageCache),
       readProvider(this.claudeSnapshotPath, parseClaudeStatusline),
-    ]);
-    if (usage || relay) {
-      const preferred = usage || relay;
+    ])).filter(Boolean).sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt));
+    if (candidates.length) {
+      // Expired windows are kept as the last known reading (the UI marks old data),
+      // but a window that has not reset yet from any source beats an expired one.
+      const now = Date.now();
+      const pick = (key) => {
+        const windows = candidates.map((item) => item.windows?.[key]).filter(Boolean);
+        return windows.find((window) => Date.parse(window.resetsAt) > now) || windows[0] || null;
+      };
       return {
-        ...preferred,
-        windows: {
-          fiveHour: usage?.windows?.fiveHour || relay?.windows?.fiveHour || null,
-          weekly: usage?.windows?.weekly || relay?.windows?.weekly || null,
-        },
+        ...candidates[0],
+        windows: { fiveHour: pick("fiveHour"), weekly: pick("weekly") },
       };
     }
     if (!this.claudeSnapshotPath && !this.claudeUsagePath) {

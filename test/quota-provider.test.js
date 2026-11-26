@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -149,4 +149,28 @@ test("readAgy reports waiting on 401 when a relay snapshot path is configured bu
   const result = await provider.readAgy();
   assert.equal(result.status, "waiting");
   assert.match(result.reason, /statusline/);
+});
+
+test("readClaude keeps expired windows as the last known reading", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "claude-quota-"));
+  try {
+    const snapshotPath = path.join(dir, "claude-quota.json");
+    const past = Math.floor(Date.now() / 1_000) - 3_600;
+    writeFileSync(snapshotPath, JSON.stringify({
+      rate_limits: {
+        five_hour: { used_percentage: 30, resets_at: past },
+        seven_day: { used_percentage: 10, resets_at: past },
+      },
+    }));
+    const provider = new QuotaProvider({
+      claudeSnapshotPath: snapshotPath,
+      claudeUsagePath: path.join(dir, "missing.json"),
+    });
+    const result = await provider.readClaude();
+    assert.equal(result.status, "ready");
+    assert.equal(result.windows.fiveHour.remainingPercent, 70);
+    assert.equal(result.windows.weekly.remainingPercent, 90);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
