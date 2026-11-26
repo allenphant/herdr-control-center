@@ -1,6 +1,6 @@
 [Unit]
 Description=Pane Relay for Herdr
-After=default.target
+After=default.target herdr.service
 
 [Service]
 Type=simple
