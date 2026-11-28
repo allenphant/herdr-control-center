@@ -163,6 +163,9 @@ let previewObserver;
 let layoutObserver;
 const PREVIEW_STALE_MS = 55_000;
 const LAYOUT_STALE_MS = 18_000;
+const QUOTA_RETRY_DELAY_MS = 5_000;
+let quotaRetryTimer;
+let quotaRequestSequence = 0;
 
 const ACTIVE_STATUSES = new Set(["scheduled", "deferred", "dispatching", "paused", "detached"]);
 const EDITABLE_STATUSES = new Set(["scheduled", "deferred", "paused", "detached"]);
@@ -2305,19 +2308,36 @@ function renderQuota() {
   if (ui.jobDialog.open) renderJobDialog({ preserveEdits: true });
 }
 
-async function loadQuota({ force = false, announce = false } = {}) {
+async function loadQuota({ force = false, announce = false, isRetry = false } = {}) {
+  clearTimeout(quotaRetryTimer);
+  const sequence = ++quotaRequestSequence;
   ui.refreshQuota.disabled = true;
   if (force) ui.refreshQuota.textContent = "更新中";
   try {
-    appState.quota = await requestJson(`/api/quota${force ? "?refresh=1" : ""}`);
+    const quota = await requestJson(`/api/quota${force ? "?refresh=1" : ""}`);
+    if (sequence !== quotaRequestSequence) return;
+    appState.quota = quota;
     renderQuota();
     if (announce) toast("額度與重置時間已更新");
   } catch (error) {
+    if (sequence !== quotaRequestSequence) return;
+    if (!isRetry) {
+      // One failure is often a transient browser network change: keep the last
+      // reading (re-rendered so its age stays honest) and try once more.
+      if (appState.quota?.providers) renderQuota();
+      quotaRetryTimer = setTimeout(
+        () => void loadQuota({ force, announce, isRetry: true }),
+        QUOTA_RETRY_DELAY_MS,
+      );
+      return;
+    }
     appState.quota = { error: `額度讀取失敗：${error.message}` };
     renderQuota();
   } finally {
-    ui.refreshQuota.disabled = false;
-    ui.refreshQuota.textContent = "更新額度";
+    if (sequence === quotaRequestSequence) {
+      ui.refreshQuota.disabled = false;
+      ui.refreshQuota.textContent = "更新額度";
+    }
   }
 }
 
